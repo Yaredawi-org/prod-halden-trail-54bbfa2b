@@ -2,16 +2,12 @@
   "product_id": "prod-halden-trail-54bbfa2b",
   "version": "v1",
   "language": "python",
-  "rationale": "Deterministic Python policy-engine fallback after LLM build attempts failed verify_holdout.",
-  "build_command": [
-    "/usr/bin/python3",
-    "-m",
-    "py_compile",
-    "src/app.py"
-  ],
+  "rationale": "Refund and loan automation bot that enforces the Halden Trail policy via a stdio JSON\u2011RPC interface.",
+  "build_command": null,
   "run_command": [
     "/usr/bin/python3",
-    "src/app.py"
+    "bot.py"
   ],
-  "protocol": "stdio_jsonrpc_v1"
+  "protocol": "stdio_jsonrpc_v1",
+  "test_language": "python"
 }

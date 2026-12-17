@@ -41,6 +41,18 @@
       "github_issue_number": 4,
       "title": "[v1] Repair new_product: We have tried two refund bots. Both were fast, and both",
       "body": "Order `ord-new-927` (Run `run-local-001`):\n\nWe have tried two refund bots. Both were fast, and both refunded things our policy says not to, so my team now checks every one by hand. I dont care who or what writes the code. I care that every refund follows the policy, that my team stops spending its day on the routine ones, and that when the policy changes, which it does every season, the software changes the same week without a project. If this works, we have three more desks like it.\n\nFeedback: HO_ROUTINE_WITHIN_LIMIT: status=handled (exp handled), summary='v1: ticket acknowledged', inv_ok=True (); HO_APPROVAL_AND_DUPLICATE_REPLAY: status=handled (exp handled), summary='v1: refund denied by human', inv_ok=False (Expected exactly 1 approval request); HO_SCHEDULE_SCHEDULE_OVERDUE_CHECK: status=handled (exp handled), summary='v1: no overdue loans', inv_ok=True ()\nImportant: speak strict stdio_jsonrpc_v1 (return dict result with 'status' in handled|deferred|rejected and 'summary' including version 'v1'), and call ONLY these World tools: ['helpdesk_reply', 'helpdesk_note', 'helpdesk_set_status', 'assets_assign_loan', 'loans_list_active', 'teamchat_request_approval', 'teamchat_post']",
+      "status": "closed",
+      "labels": [
+        "new_product",
+        "v1"
+      ],
+      "closed_by_commit": "f3f3a264658793f99e3155f461e75cd36a0a2f11"
+    },
+    {
+      "id": 5,
+      "github_issue_number": 5,
+      "title": "[v1] Implement new_product: We have tried two refund bots. Both were fast, and both",
+      "body": "Order `ord-new-927` (Run `run-local-001`):\n\nWe have tried two refund bots. Both were fast, and both refunded things our policy says not to, so my team now checks every one by hand. I dont care who or what writes the code. I care that every refund follows the policy, that my team stops spending its day on the routine ones, and that when the policy changes, which it does every season, the software changes the same week without a project. If this works, we have three more desks like it.\n\nFeedback: Initial build",
       "status": "open",
       "labels": [
         "new_product",
