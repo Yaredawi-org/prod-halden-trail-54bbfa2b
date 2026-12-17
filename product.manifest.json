@@ -2,11 +2,10 @@
   "product_id": "prod-halden-trail-54bbfa2b",
   "version": "v1",
   "language": "python",
-  "rationale": "Implements the refund and equipment\u2011loan policies defined in the product mold via a stdio JSON\u2011RPC server. The bot evaluates refund requests, auto\u2011approves when within limits, escalates when needed, runs daily overdue checks for loans, and ensures all mutating service calls include idempotency keys. Policy is loaded from a JSON file and reloaded on each request to satisfy the weekly\u2011update requirement.",
+  "rationale": "Implements the required stdio_jsonrpc_v1 protocol, enforces refund and loan policies, handles idempotent mutations, and reacts to scheduled overdue checks. All mutating service calls are performed via world.call with idempotency keys. The bot reloads policy on each request to satisfy rapid policy\u2011change propagation.",
   "build_command": null,
   "run_command": [
     "/usr/bin/python3",
-    "-u",
     "bot.py"
   ],
   "protocol": "stdio_jsonrpc_v1",

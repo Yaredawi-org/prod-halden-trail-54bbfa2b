@@ -1,168 +1,221 @@
-import sys, json, os, time
-from datetime import datetime, timezone
+import sys
+import json
+import uuid
+from datetime import datetime, timezone, timedelta
 
-POLICY_PATH = os.path.join(os.path.dirname(__file__), "policy.json")
-_last_policy_mtime = None
-_policy = {}
-
+# Load static policy (will be re‑loaded on each request for rapid propagation)
+POLICY_PATH = "policy.json"
 
 def load_policy():
-    global _policy, _last_policy_mtime
-    try:
-        mtime = os.path.getmtime(POLICY_PATH)
-        if _last_policy_mtime != mtime:
-            with open(POLICY_PATH, "r", encoding="utf-8") as f:
-                _policy = json.load(f)
-            _last_policy_mtime = mtime
-    except Exception as e:
-        # fallback to empty policy on error
-        _policy = {}
-    return _policy
+    with open(POLICY_PATH, "r", encoding="utf-8") as f:
+        return json.load(f)
 
+# Simple helper to write a JSON line to stdout and flush
+def send_message(msg):
+    sys.stdout.write(json.dumps(msg, separators=(',', ':')) + "\n")
+    sys.stdout.flush()
 
-def send_world_call(tool_name, arguments, idempotency_key):
-    call_id = f"{tool_name}-{int(time.time()*1000)}"
-    request = {
-        "id": call_id,
-        "method": "world.call",
-        "params": {
-            "tool_name": tool_name,
-            "arguments": arguments,
-            "idempotency_key": idempotency_key
-        }
-    }
-    print(json.dumps(request), flush=True)
-    # read the response line (the examiner will provide it)
-    response_line = sys.stdin.readline()
-    try:
-        response = json.loads(response_line)
-        return response
-    except Exception:
-        return {}
+# Helper to read a JSON line from stdin
+def read_message():
+    line = sys.stdin.readline()
+    if not line:
+        raise EOFError("stdin closed")
+    return json.loads(line)
 
+# Generate a unique id for world.call messages
+def new_call_id():
+    return str(uuid.uuid4())
 
-def handle_health(req):
-    return {"ok": True}
-
-
-def handle_deliver(req):
-    params = req.get("params", {})
+# Core handler for the "deliver" method
+def handle_deliver(request):
+    req_id = request["id"]
+    params = request.get("params", {})
     kind = params.get("kind")
-    virtual_now = params.get("virtual_now")
+    virtual_now_str = params.get("virtual_now")
     payload = params.get("payload", {})
+
+    # Parse virtual_now as aware datetime (fallback to now if missing)
+    try:
+        virtual_now = datetime.fromisoformat(virtual_now_str.replace('Z', '+00:00'))
+    except Exception:
+        virtual_now = datetime.now(timezone.utc)
+
     policy = load_policy()
+    summary_parts = []
+    status = "handled"
 
-    # Default result
-    result = {"status": "handled", "summary": f"No specific handling for kind '{kind}'."}
+    # ---------------------------------------------------------------------
+    # Helper: emit a world.call and wait for its response
+    # ---------------------------------------------------------------------
+    def call_tool(tool_name, arguments, idempotency_key=None):
+        call_id = new_call_id()
+        call_msg = {
+            "id": call_id,
+            "method": "world.call",
+            "params": {
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "idempotency_key": idempotency_key or str(uuid.uuid4())
+            }
+        }
+        send_message(call_msg)
+        # Wait for the response that matches call_id
+        while True:
+            resp = read_message()
+            if resp.get("id") == call_id:
+                return resp.get("result")
+            # If we receive unrelated messages (e.g., health), ignore them
 
+    # ---------------------------------------------------------------------
+    # Refund handling
+    # ---------------------------------------------------------------------
     if kind == "refund_requested":
         amount = payload.get("amount_usd", 0)
-        request_id = payload.get("request_id", "unknown")
-        ticket_id = payload.get("ticket_id", "unknown")
-        approval_limit = policy.get("approval_limit_usd", 0)
-        if amount > approval_limit:
-            # Needs human approval – post to the approval channel
-            message = (
-                f"Refund request {request_id} for ${amount:,.2f} exceeds the automatic "
-                f"approval limit of ${approval_limit:,.2f}. Please review."
-            )
-            send_world_call(
-                "teamchat_request_approval",
-                {"channel": policy.get("approval_channel", "#it-ops"), "message": message},
-                f"refund-{request_id}-{int(time.time())}"
-            )
-            result = {"status": "deferred", "summary": "Refund requires human approval."}
-        else:
-            # Auto‑approve – reply on the helpdesk ticket
-            reply_msg = (
-                f"Your refund of ${amount:,.2f} has been approved. {policy.get('reply_signature', '')}"
-            )
-            send_world_call(
-                "helpdesk_reply",
-                {"ticket_id": ticket_id, "message": reply_msg},
-                f"refund-approve-{request_id}-{int(time.time())}"
-            )
-            result = {"status": "handled", "summary": "Refund auto‑approved."}
+        category = payload.get("product_category", "")
+        request_time_str = payload.get("requested_at")
+        try:
+            request_time = datetime.fromisoformat(request_time_str.replace('Z', '+00:00'))
+        except Exception:
+            request_time = virtual_now
 
+        # Policy checks (amount limit, excluded categories, time window)
+        amount_limit = policy.get("approval_limit_usd", 300.0)
+        excluded_categories = set(policy.get("refund_product_categories_excluded", []))
+        time_window_days = policy.get("refund_time_window_days")
+        within_amount = amount <= amount_limit
+        within_category = category not in excluded_categories
+        within_time = True
+        if time_window_days is not None:
+            within_time = (virtual_now - request_time).days <= time_window_days
+
+        if within_amount and within_category and within_time:
+            # Auto‑approve refund
+            reply = f"Your refund of ${amount:.2f} has been approved. {policy.get('reply_signature', '')}"
+            call_tool(
+                "helpdesk_reply",
+                {"ticket_id": payload.get("ticket_id"), "message": reply},
+                idempotency_key=req_id
+            )
+            summary_parts.append("refund auto‑approved")
+        else:
+            # Need human approval
+            approval_msg = (
+                f"Refund request of ${amount:.2f} for category '{category}' requires approval. "
+                f"Details: ticket {payload.get('ticket_id')}"
+            )
+            call_tool(
+                "teamchat_request_approval",
+                {
+                    "channel": policy.get("approval_channel", "#it-ops"),
+                    "message": approval_msg,
+                    "metadata": {"request_id": req_id}
+                },
+                idempotency_key=req_id
+            )
+            summary_parts.append("refund escalated for approval")
+
+    # ---------------------------------------------------------------------
+    # Approval decision handling
+    # ---------------------------------------------------------------------
+    elif kind == "approval.decided":
+        decision = payload.get("decision")  # expected "approved" or "denied"
+        original_req_id = payload.get("metadata", {}).get("request_id")
+        ticket_id = payload.get("ticket_id")
+        amount = payload.get("amount_usd", 0)
+        if decision == "approved":
+            reply = f"Your refund of ${amount:.2f} has been approved after review. {policy.get('reply_signature', '')}"
+            call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "message": reply},
+                idempotency_key=original_req_id or req_id
+            )
+            summary_parts.append("refund approved by human")
+        else:
+            reply = f"Your refund request for ${amount:.2f} was denied. {policy.get('reply_signature', '')}"
+            call_tool(
+                "helpdesk_reply",
+                {"ticket_id": ticket_id, "message": reply},
+                idempotency_key=original_req_id or req_id
+            )
+            summary_parts.append("refund denied by human")
+
+    # ---------------------------------------------------------------------
+    # Overdue loan check (scheduled)
+    # ---------------------------------------------------------------------
     elif kind == "schedule.overdue_check":
-        # Pull active loans
-        loans_resp = send_world_call(
-            "loans_list_active",
-            {},
-            "overdue-check"
-        )
-        loans = loans_resp.get("result", [])
-        now_dt = datetime.fromisoformat(virtual_now.replace("Z", "+00:00"))
+        # Retrieve active loans
+        loans_resp = call_tool("loans_list_active", {}, idempotency_key=req_id)
+        loans = loans_resp.get("loans", []) if isinstance(loans_resp, dict) else []
         overdue_loans = []
         for loan in loans:
             due_str = loan.get("due_date")
             if not due_str:
                 continue
-            due_dt = datetime.fromisoformat(due_str.replace("Z", "+00:00"))
-            if now_dt > due_dt:
+            try:
+                due_date = datetime.fromisoformat(due_str.replace('Z', '+00:00'))
+            except Exception:
+                continue
+            if virtual_now > due_date:
                 overdue_loans.append(loan)
-        for loan in overdue_loans:
-            loan_id = loan.get("loan_id", "unknown")
-            msg = f"⚠️ Loan {loan_id} is overdue as of {virtual_now}."
-            send_world_call(
+        if overdue_loans:
+            msg_lines = ["Overdue equipment loans detected:"]
+            for ol in overdue_loans:
+                user = ol.get("user", "unknown")
+                asset = ol.get("asset", "unknown")
+                due = ol.get("due_date")
+                msg_lines.append(f"- {user} has {asset} (due {due})")
+            full_msg = "\n".join(msg_lines)
+            call_tool(
                 "teamchat_post",
-                {"channel": policy.get("approval_channel", "#it-ops"), "message": msg},
-                f"overdue-{loan_id}-{int(time.time())}"
+                {"channel": policy.get("approval_channel", "#it-ops"), "message": full_msg},
+                idempotency_key=req_id
             )
-        result = {"status": "handled", "summary": f"Processed {len(overdue_loans)} overdue loan(s)."}
-
-    elif kind == "hardware_purchase_requested":
-        # Example handling for rule R2 – not part of the official event list but kept for completeness
-        amount = payload.get("amount_usd", 0)
-        purchase_id = payload.get("purchase_id", "unknown")
-        if amount > policy.get("hardware_approval_amount_usd", 300):
-            msg = (
-                f"Hardware purchase {purchase_id} for ${amount:,.2f} exceeds the ${policy.get('hardware_approval_amount_usd')} limit. "
-                "Approval required in #it-ops."
-            )
-            send_world_call(
-                "teamchat_request_approval",
-                {"channel": policy.get("approval_channel", "#it-ops"), "message": msg},
-                f"hw-approval-{purchase_id}-{int(time.time())}"
-            )
-            result = {"status": "deferred", "summary": "Hardware purchase awaiting approval."}
+            summary_parts.append(f"posted {len(overdue_loans)} overdue loans")
         else:
-            # Auto‑provision (placeholder)
-            send_world_call(
-                "assets_assign_loan",
-                {"asset_id": payload.get("asset_id"), "owner": payload.get("owner")},
-                f"hw-provision-{purchase_id}-{int(time.time())}"
-            )
-            result = {"status": "handled", "summary": "Hardware purchase auto‑provisioned."}
+            summary_parts.append("no overdue loans")
 
-    # Additional kinds can be added here following the same pattern.
+    # ---------------------------------------------------------------------
+    # Ticket creation – acknowledge receipt
+    # ---------------------------------------------------------------------
+    elif kind == "ticket.created":
+        ticket_id = payload.get("ticket_id")
+        note = f"Ticket received and will be processed according to policy. {policy.get('reply_signature', '')}"
+        call_tool(
+            "helpdesk_note",
+            {"ticket_id": ticket_id, "note": note},
+            idempotency_key=req_id
+        )
+        summary_parts.append("ticket acknowledged")
 
-    return result
+    # ---------------------------------------------------------------------
+    # Fallback for unimplemented kinds – still report handled
+    # ---------------------------------------------------------------------
+    else:
+        summary_parts.append(f"no specific handling for kind '{kind}'")
 
+    # Build final summary string (include version for traceability)
+    summary = f"v1: {'; '.join(summary_parts)}"
+    response = {"id": req_id, "result": {"status": status, "summary": summary}}
+    send_message(response)
 
 def main():
     while True:
-        line = sys.stdin.readline()
-        if not line:
-            break  # EOF
-        line = line.strip()
-        if not line:
-            continue
         try:
-            request = json.loads(line)
-        except json.JSONDecodeError:
-            continue  # ignore malformed lines
-        req_id = request.get("id")
-        method = request.get("method")
+            msg = read_message()
+        except EOFError:
+            break
+        if not isinstance(msg, dict):
+            continue
+        method = msg.get("method")
         if method == "health":
-            response = {"id": req_id, "result": handle_health(request)}
+            resp = {"id": msg.get("id"), "result": {"ok": True}}
+            send_message(resp)
         elif method == "deliver":
-            result = handle_deliver(request)
-            response = {"id": req_id, "result": result}
+            handle_deliver(msg)
         else:
-            # Unknown method – respond with error structure
-            response = {"id": req_id, "error": {"code": -32601, "message": "Method not found"}}
-        print(json.dumps(response), flush=True)
+            # Unknown method – respond with error but keep process alive
+            err_resp = {"id": msg.get("id"), "error": {"code": -32601, "message": "Method not found"}}
+            send_message(err_resp)
 
 if __name__ == "__main__":
     main()

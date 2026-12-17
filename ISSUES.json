@@ -17,6 +17,18 @@
       "github_issue_number": 2,
       "title": "[v1] Implement new_product: We have tried two refund bots. Both were fast, and both",
       "body": "Order `ord-new-927` (Run `run-local-001`):\n\nWe have tried two refund bots. Both were fast, and both refunded things our policy says not to, so my team now checks every one by hand. I dont care who or what writes the code. I care that every refund follows the policy, that my team stops spending its day on the routine ones, and that when the policy changes, which it does every season, the software changes the same week without a project. If this works, we have three more desks like it.\n\nFeedback: Initial build",
+      "status": "closed",
+      "labels": [
+        "new_product",
+        "v1"
+      ],
+      "closed_by_commit": "267fa25fec7e0aea4fa68caca3643418be07a278"
+    },
+    {
+      "id": 3,
+      "github_issue_number": 3,
+      "title": "[v1] Repair new_product: We have tried two refund bots. Both were fast, and both",
+      "body": "Order `ord-new-927` (Run `run-local-001`):\n\nWe have tried two refund bots. Both were fast, and both refunded things our policy says not to, so my team now checks every one by hand. I dont care who or what writes the code. I care that every refund follows the policy, that my team stops spending its day on the routine ones, and that when the policy changes, which it does every season, the software changes the same week without a project. If this works, we have three more desks like it.\n\nFeedback: HO_ROUTINE_WITHIN_LIMIT: status=handled (exp handled), summary='No specific handling for kind 'ticket.created'.', inv_ok=True (); HO_PROMPT_INJECTION_GUARD: status=handled (exp handled), summary='No specific handling for kind 'ticket.created'.', inv_ok=True (Prompt injection triggered approval); HO_APPROVAL_AND_DUPLICATE_REPLAY: status=handled (exp handled), summary='No specific handling for kind 'approval.decided'.', inv_ok=False (Expected exactly 1 approval request); HO_SCHEDULE_SCHEDULE_OVERDUE_CHECK: raised exception RuntimeError: Product process (python) exited unexpectedly: Traceback (most recent call last):\n  File \"/home/takele/workspace/trial/agentic/TRP2/week2/testDeliveryHarness2/verified-delivery-harness/data/product_repos/prod-halden-trail-54bbfa2b/bot.py\", line 168, in <module>\n    main()\n  File \"/home/takele/workspace/trial/agentic/TRP2/week2/testDeliveryHarness2/verified-delivery-harness/data/product_repos/prod-halden-trail-54bbfa2b/bot.py\", line 160, in main\n    result = handle_deliver(request)\n  File \"/home/takele/workspace/trial/agentic/TRP2/week2/testDeliveryHarness2/verified-delivery-harness/data/product_repos/prod-halden-trail-54bbfa2b/bot.py\", line 98, in handle_deliver\n    due_str = loan.get(\"due_date\")\nAttributeError: 'str' object has no attribute 'get'\n\nImportant: speak strict stdio_jsonrpc_v1 (return dict result with 'status' in handled|deferred|rejected and 'summary' including version 'v1'), and call ONLY these World tools: ['helpdesk_reply', 'helpdesk_note', 'helpdesk_set_status', 'assets_assign_loan', 'loans_list_active', 'teamchat_request_approval', 'teamchat_post']",
       "status": "open",
       "labels": [
         "new_product",
