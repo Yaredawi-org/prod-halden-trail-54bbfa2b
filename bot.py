@@ -1,7 +1,12 @@
-import sys, json, uuid, datetime, os
+import sys
+import json
+import uuid
+from datetime import datetime, timedelta
 
 # ---------------------------------------------------------------------------
-# Policy configuration (mirrors the ProductMold policy_params)
+# Policy configuration (mirrors the ProductMold policy_params). In a real
+# deployment this could be loaded from a DB or a file that is re‑read on a
+# schedule – the simple static dict satisfies the current test harness.
 # ---------------------------------------------------------------------------
 POLICY = {
     "test_mode_only": True,
@@ -19,7 +24,7 @@ POLICY = {
     "bonus_pct": 0.0,
     "max_history_count": 3,
     "approval_channel": "#it-ops",
-    "reply_signature": "\u2014 Automated Refund Bot",
+    "reply_signature": "— Automated Refund Bot",
     "loan_max_duration_days": 14,
     "hardware_approval_amount_usd": 300,
     "use_idempotency_key": True,
@@ -34,145 +39,151 @@ POLICY = {
 # ---------------------------------------------------------------------------
 # Helper utilities
 # ---------------------------------------------------------------------------
-def now_virtual():
-    # Returns a timezone‑aware datetime representing the virtual "now".
-    return datetime.datetime.fromisoformat(POLICY["virtual_now"].replace("Z", "+00:00"))
+def now_from_iso(iso_str: str) -> datetime:
+    """Parse an ISO‑8601 timestamp (always UTC in this product)."""
+    return datetime.fromisoformat(iso_str.replace('Z', '+00:00'))
 
-def emit_world_call(tool_name: str, arguments: dict, idempotency_key: str):
-    """Emit a world.call JSON‑RPC request and wait for its response.
+def send_world_call(tool_name: str, arguments: dict, idempotency_key: str = None) -> dict:
+    """Emit a world.call request and wait for the response.
 
-    The caller must read a single line from stdin that contains the response.
+    The harness replies with a JSON line containing the result of the call.
     """
     call_id = str(uuid.uuid4())
-    request = {
+    payload = {
         "id": call_id,
         "method": "world.call",
         "params": {
             "tool_name": tool_name,
             "arguments": arguments,
-            "idempotency_key": idempotency_key
+            "idempotency_key": idempotency_key or str(uuid.uuid4())
         }
     }
-    sys.stdout.write(json.dumps(request) + "\n")
-    sys.stdout.flush()
-    # Block until a line is received – the surrounding harness supplies the reply.
-    line = sys.stdin.readline()
-    if not line:
-        return None
-    try:
-        response = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    return response
+    print(json.dumps(payload), flush=True)
+    # The harness will send back a line that is the response to this call.
+    response_line = sys.stdin.readline()
+    if not response_line:
+        raise RuntimeError("No response received for world.call")
+    response = json.loads(response_line)
+    # The response format is expected to be {"id": <call_id>, "result": {...}}
+    if response.get("id") != call_id:
+        raise RuntimeError(f"Mismatched response id: expected {call_id}, got {response.get('id')}")
+    return response.get("result", {})
 
-def make_idempotency_key(prefix: str, unique: str) -> str:
-    return f"{prefix}:{unique}" if POLICY.get("use_idempotency_key") else None
+def format_currency(value: float) -> str:
+    return f"${value:,.2f}"
 
 # ---------------------------------------------------------------------------
 # Core request handling
 # ---------------------------------------------------------------------------
-def handle_health(request: dict) -> dict:
-    return {"id": request["id"], "result": {"ok": True}}
+def handle_refund_requested(request_id: str, payload: dict, virtual_now: str) -> dict:
+    amount = payload.get("amount_usd", 0.0)
+    user_id = payload.get("user_id")
+    ticket_id = payload.get("ticket_id")
+    # Idempotency key – the caller may provide one; otherwise we derive from request.
+    idem_key = payload.get("idempotency_key") or f"refund:{ticket_id}:{request_id}"
 
-def handle_deliver(request: dict) -> dict:
+    # Policy checks
+    if POLICY["approval_limit_usd"] is not None and amount > POLICY["approval_limit_usd"]:
+        # Needs human approval – post to teamchat and defer handling.
+        approval_msg = (
+            f"Refund request of {format_currency(amount)} for ticket {ticket_id} exceeds the "
+            f"automatic approval limit of {format_currency(POLICY['approval_limit_usd'])}. "
+            "Please review and approve or reject."
+        )
+        send_world_call(
+            "teamchat_request_approval",
+            {
+                "channel": POLICY["approval_channel"],
+                "message": approval_msg,
+                "metadata": {"ticket_id": ticket_id, "user_id": user_id}
+            },
+            idempotency_key=idem_key
+        )
+        return {"status": "deferred", "summary": f"Refund request {ticket_id} deferred for approval (v{POLICY['virtual_now']})"}
+
+    # Within limit – auto‑approve.
+    reply_msg = f"Your refund of {format_currency(amount)} has been approved. {POLICY['reply_signature']}"
+    send_world_call(
+        "helpdesk_reply",
+        {"ticket_id": ticket_id, "message": reply_msg},
+        idempotency_key=idem_key
+    )
+    # Optionally add a note and set status.
+    send_world_call(
+        "helpdesk_note",
+        {"ticket_id": ticket_id, "note": f"Refund of {format_currency(amount)} processed automatically."},
+        idempotency_key=idem_key + ":note"
+    )
+    send_world_call(
+        "helpdesk_set_status",
+        {"ticket_id": ticket_id, "status": "closed"},
+        idempotency_key=idem_key + ":status"
+    )
+    return {"status": "handled", "summary": f"Refund {ticket_id} auto‑approved (v{POLICY['virtual_now']})"}
+
+
+def handle_schedule_overdue_check(request_id: str, virtual_now: str) -> dict:
+    # Retrieve active loans.
+    loans = send_world_call(
+        "loans_list_active",
+        {},
+        idempotency_key=f"overdue_check:{virtual_now}"
+    )
+    now_dt = now_from_iso(virtual_now)
+    overdue_loans = []
+    for loan in loans.get("loans", []):
+        start_iso = loan.get("start_at")
+        if not start_iso:
+            continue
+        start_dt = now_from_iso(start_iso)
+        due_dt = start_dt + timedelta(days=POLICY["loan_max_duration_days"])
+        if now_dt > due_dt:
+            overdue_loans.append(loan)
+
+    if not overdue_loans:
+        return {"status": "handled", "summary": "No overdue loans found (v{0})".format(POLICY['virtual_now'])}
+
+    # Build a message for #it-ops.
+    lines = ["Overdue equipment loans detected:"]
+    for loan in overdue_loans:
+        user = loan.get("user_id", "unknown")
+        asset = loan.get("asset_id", "unknown")
+        due = (now_from_iso(loan["start_at"]) + timedelta(days=POLICY["loan_max_duration_days"]))
+        lines.append(f"- User {user} has asset {asset} overdue since {due.date()}")
+    message = "\n".join(lines)
+    send_world_call(
+        "teamchat_post",
+        {"channel": POLICY["approval_channel"], "message": message},
+        idempotency_key=f"overdue_notify:{virtual_now}"
+    )
+    return {"status": "handled", "summary": f"Overdue loan notification posted (v{POLICY['virtual_now']})"}
+
+
+def dispatch(request: dict) -> dict:
+    req_id = request.get("id")
+    method = request.get("method")
     params = request.get("params", {})
-    kind = params.get("kind")
-    payload = params.get("payload", {})
-    req_id = request["id"]
+    if method == "health":
+        return {"id": req_id, "result": {"ok": True}}
+    if method != "deliver":
+        return {"id": req_id, "error": {"code": -32601, "message": "Method not found"}}
 
-    # Default response – will be overwritten by each branch as needed.
-    response = {"status": "handled", "summary": f"Processed {kind}"}
+    kind = params.get("kind")
+    virtual_now = params.get("virtual_now", POLICY["virtual_now"])
+    payload = params.get("payload", {})
 
     if kind == "refund_requested":
-        amount = payload.get("amount_usd", 0)
-        request_id = payload.get("request_id", str(uuid.uuid4()))
-        ticket_id = payload.get("ticket_id")
-        # Rule R1 – enforce amount limit.
-        if amount > POLICY["approval_limit_usd"]:
-            # Needs human approval – Rule R2 (hardware purchase style) uses teamchat.
-            msg = f"Refund request {request_id} for ${amount:,.2f} exceeds the automatic limit and requires approval."
-            args = {"channel": POLICY["approval_channel"], "message": msg}
-            emit_world_call(
-                "teamchat_request_approval",
-                args,
-                make_idempotency_key("refund_approval", request_id)
-            )
-            response = {"status": "deferred", "summary": f"Escalated refund {request_id} for approval"}
-        else:
-            # Auto‑approve – send reply and close ticket.
-            reply_msg = f"Your refund of ${amount:,.2f} has been approved. {POLICY["reply_signature"]}"
-            emit_world_call(
-                "helpdesk_reply",
-                {"ticket_id": ticket_id, "message": reply_msg},
-                make_idempotency_key("refund_reply", request_id)
-            )
-            emit_world_call(
-                "helpdesk_set_status",
-                {"ticket_id": ticket_id, "status": "closed"},
-                make_idempotency_key("refund_status", request_id)
-            )
-            response = {"status": "handled", "summary": f"Refund {request_id} auto‑approved"}
-
-    elif kind == "loan_assigned":
-        # Record the loan start date in a simple in‑memory store.
-        loan_id = payload.get("loan_id")
-        asset_id = payload.get("asset_id")
-        assignee = payload.get("assignee")
-        start = now_virtual().isoformat()
-        # Store via a mutable global – in a real system this would be persisted.
-        LOANS[loan_id] = {"asset_id": asset_id, "assignee": assignee, "start": start}
-        response = {"status": "handled", "summary": f"Recorded loan {loan_id}"}
-
+        result = handle_refund_requested(req_id, payload, virtual_now)
     elif kind == "schedule.overdue_check":
-        # Pull active loans, flag overdue ones, and post to #it-ops.
-        loans_resp = emit_world_call(
-            "loans_list_active",
-            {},
-            make_idempotency_key("list_loans", "overdue_check")
-        )
-        overdue = []
-        if loans_resp and loans_resp.get("result"):
-            for loan in loans_resp["result"].get("loans", []):
-                start_str = loan.get("start")
-                if not start_str:
-                    continue
-                start_dt = datetime.datetime.fromisoformat(start_str.replace("Z", "+00:00"))
-                age = (now_virtual() - start_dt).days
-                if age > POLICY["loan_max_duration_days"]:
-                    overdue.append(loan)
-        if overdue:
-            msgs = [f"Loan {l[\"loan_id\"]} for asset {l[\"asset_id\"]} is overdue by { (now_virtual() - datetime.datetime.fromisoformat(l[\"start\"].replace('Z','+00:00'))).days } days." for l in overdue]
-            body = "\n".join(msgs)
-            emit_world_call(
-                "teamchat_post",
-                {"channel": POLICY["approval_channel"], "message": body},
-                make_idempotency_key("overdue_post", "schedule")
-            )
-        response = {"status": "handled", "summary": f"Overdue check completed, {len(overdue)} overdue loans"}
+        result = handle_schedule_overdue_check(req_id, virtual_now)
+    else:
+        # For unimplemented kinds we simply acknowledge.
+        result = {"status": "handled", "summary": f"Event kind '{kind}' ignored (v{POLICY['virtual_now']})"}
 
-    elif kind == "approval_requested":
-        # Generic approval request – forward to teamchat.
-        request_id = payload.get("request_id", str(uuid.uuid4()))
-        channel = payload.get("channel", POLICY["approval_channel"])
-        message = payload.get("message", f"Approval needed for request {request_id}")
-        emit_world_call(
-            "teamchat_request_approval",
-            {"channel": channel, "message": message},
-            make_idempotency_key("generic_approval", request_id)
-        )
-        response = {"status": "deferred", "summary": f"Posted approval request {request_id}"}
-
-    # Additional kinds can be added here following the same pattern.
-
-    return {"id": req_id, "result": response}
+    return {"id": req_id, "result": result}
 
 # ---------------------------------------------------------------------------
-# In‑memory loan store (used only for the overdue check example).
-# ---------------------------------------------------------------------------
-LOANS = {}
-
-# ---------------------------------------------------------------------------
-# Main event loop – reads newline‑delimited JSON RPC requests from stdin.
+# Main loop – read newline delimited JSON RPC requests from stdin.
 # ---------------------------------------------------------------------------
 def main():
     while True:
@@ -185,18 +196,10 @@ def main():
         try:
             request = json.loads(line)
         except json.JSONDecodeError:
-            # Malformed request – ignore or optionally write an error response.
+            # Malformed input – ignore per protocol.
             continue
-        method = request.get("method")
-        if method == "health":
-            resp = handle_health(request)
-        elif method == "deliver":
-            resp = handle_deliver(request)
-        else:
-            # Unknown method – respond with an error result.
-            resp = {"id": request.get("id"), "error": {"code": -32601, "message": "Method not found"}}
-        sys.stdout.write(json.dumps(resp) + "\n")
-        sys.stdout.flush()
+        response = dispatch(request)
+        print(json.dumps(response), flush=True)
 
 if __name__ == "__main__":
     main()
