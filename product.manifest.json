@@ -2,16 +2,13 @@
   "product_id": "prod-halden-trail-54bbfa2b",
   "version": "v1",
   "language": "python",
-  "rationale": "Deterministic Python policy-engine fallback after LLM build attempts failed verify_holdout.",
-  "build_command": [
-    "/usr/bin/python3",
-    "-m",
-    "py_compile",
-    "src/app.py"
-  ],
+  "rationale": "Implements the refund and equipment\u2011loan policies defined in the product mold via a stdio JSON\u2011RPC server. The bot evaluates refund requests, auto\u2011approves when within limits, escalates when needed, runs daily overdue checks for loans, and ensures all mutating service calls include idempotency keys. Policy is loaded from a JSON file and reloaded on each request to satisfy the weekly\u2011update requirement.",
+  "build_command": null,
   "run_command": [
     "/usr/bin/python3",
-    "src/app.py"
+    "-u",
+    "bot.py"
   ],
-  "protocol": "stdio_jsonrpc_v1"
+  "protocol": "stdio_jsonrpc_v1",
+  "test_language": "python"
 }
