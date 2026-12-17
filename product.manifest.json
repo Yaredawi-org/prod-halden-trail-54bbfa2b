@@ -2,13 +2,16 @@
   "product_id": "prod-halden-trail-54bbfa2b",
   "version": "v1",
   "language": "python",
-  "rationale": "Implements the Halden Trail refund and equipment\u2011loan automation using the stdio_jsonrpc_v1 protocol. Handles health checks, refund requests, overdue\u2011loan checks, and idempotent mutating service calls while respecting the policy parameters supplied in the repository.",
-  "build_command": null,
+  "rationale": "Deterministic Python policy-engine fallback after LLM build attempts failed verify_holdout.",
+  "build_command": [
+    "/usr/bin/python3",
+    "-m",
+    "py_compile",
+    "src/app.py"
+  ],
   "run_command": [
     "/usr/bin/python3",
-    "-u",
-    "bot.py"
+    "src/app.py"
   ],
-  "protocol": "stdio_jsonrpc_v1",
-  "test_language": "python"
+  "protocol": "stdio_jsonrpc_v1"
 }
